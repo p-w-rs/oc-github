@@ -56,7 +56,7 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
   const rebuild = () => { tools.clear(); for (const transform of transforms) transform({ add: (tool: Tool) => tools.set(tool.name, tool) }) }
   const ctx = {
     options: { dataDirectory: dir, endpoints: { [github.host]: { web: github.web, api: github.api } }, ...options },
-    session: { get: async ({ sessionID }: { sessionID: string }) => ({ parentID: sessionID === "child" ? "root" : undefined, location: { directory: workspace } }) },
+    session: { get: async ({ sessionID }: { sessionID: string }) => ({ parentID: sessionID === "child" ? "root" : undefined, location: { directory: workspace } }), hook: async () => ({ dispose: async () => {} }) },
     permission: {
       hook: async (_: string, callback: any) => registration(hooks.evaluate, callback),
       assert: async (input: any) => {
