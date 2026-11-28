@@ -1,6 +1,6 @@
 {
   "name": "oc-github",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -47,10 +47,10 @@
   },
   "dependencies": {
     "jsonc-parser": "3.3.1",
-    "oc-secure-kit": "file:vendor/oc-secure-kit-1.2.1.tgz"
+    "oc-secure-kit": "file:vendor/oc-secure-kit-1.2.2.tgz"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.2.6",
+    "@opencode/plugin": "2.4.2",
     "@types/node": "24.10.0",
     "solid-js": "1.9.18",
     "tsx": "4.20.6",

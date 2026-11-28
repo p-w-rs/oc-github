@@ -103,7 +103,7 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
       child.stdout.on("data", chunk => { output += chunk }); child.stderr.on("data", chunk => { output += chunk })
       child.on("error", reject); child.on("close", code => resolve({ exit: code ?? -1, output }))
     })
-    const event = { tool: "shell", id: c.id, input, status: "completed", result: { output: { exit, output }, content: [{ type: "text", text: output }] } as any }
+    const event = { tool: "shell", id: c.id, input, status: "completed", result: { output: { exitCode: exit, output, wallTimeSeconds: 0 }, metadata: { status: "completed", truncated: false, exit }, content: [{ type: "text", text: output }] } as any }
     for (const hook of hooks.after) await hook(event)
     return { exit, text: event.result.content[0].text as string, env: create.env }
   }
@@ -224,6 +224,32 @@ test("gh commands get the account's token, host and a private gh config", async 
   assert.match(result.text, new RegExp(`^${github.host.replace(/[.]/g, "\\.")}\\|.*\\/gh$`, "m"))
   const auth = await h.shell("gh auth status 2>/dev/null; true", join(h.workspace, "app"))
   assert.deepEqual(auth.env, {}, "gh auth is left to the user")
+})
+
+test("git and gh nested in $(…), functions, loops and bash -c get the account's login and its permission checks", async () => {
+  const h = await host()
+  await h.signedIn()
+  const url = remote("acme", "app")
+  const quoted = await h.shell(`echo "head: $(git ls-remote ${url} HEAD)"`)
+  assert.equal(quoted.exit, 0, quoted.text)
+  assert.match(quoted.text, /^head: [0-9a-f]{40}\tHEAD$/m)
+  const fn = await h.shell(`refs() { git ls-remote "$1" HEAD; }; for i in 1; do refs ${url}; done | cut -c1-7`)
+  assert.match(fn.text, /^[0-9a-f]{7}$/m, fn.text)
+  await h.shell(`git clone -q ${url} app`)
+  const gh = await h.shell(`x="$(cd app && gh pr list 2>/dev/null)"; echo "host=$GH_HOST"`)
+  assert.equal(gh.env.GH_ENTERPRISE_TOKEN, TOKEN)
+  assert.match(gh.text, new RegExp(`^host=${github.host.replace(/[.]/g, "\\.")}$`, "m"))
+
+  await (await h.policy()).setCells([{ entity: "work@acme", row: { agent: "*" }, capability: "push", effect: "deny" }])
+  const denied = await h.shell(`bash -c 'git push -q origin HEAD:nested' && echo pushed`, join(h.workspace, "app"))
+  assert.match(denied.text, /push on work@acme: denied by the GitHub permissions table/)
+  assert.doesNotMatch(denied.text, /pushed/)
+
+  await h.call("github_account_upsert", { id: "other", host: github.host, auth: "token", owners: ["acme"] })
+  await (await h.vault()).set("other", "token", TOKEN)
+  const mixed = await h.shell(`OCG_ACCOUNT=work git ls-remote ${url} >/dev/null && echo "$(OCG_ACCOUNT=other git ls-remote ${url})"`)
+  assert.match(mixed.text, /This command uses several accounts \(work, other\)/)
+  assert.equal(mixed.env.GH_TOKEN, "", "no login supplied")
 })
 
 test("ssh accounts: generated key uploaded through the API, git over ssh with the plugin's own key", async () => {

@@ -4,15 +4,16 @@ GitHub accounts for OpenCode agents. Any number of accounts, each with its own
 login and (optionally) SSH key held by the plugin; the agent uses normal `git`
 and `gh` commands in its own shell and the right account's credentials are
 supplied to that one command after a permission check. macOS and Linux;
-OpenCode 2.2.6+ and Pixi.
+the current OpenCode (2.4.2) and Pixi.
 
 **Status:** accounts, browser sign-in (device flow), tokens,
 org/SSO discovery, generated SSH keys, per-command credentials, command
 classification, permissions, the GUI (Review pane via `/github` or the + menu,
 and Settings → GitHub) and encrypted export/import work. Tested against real
 github.com with an SSO organization (sign-in, API, HTTPS git) and against real
-OpenCode 2.2.6 with a fake GitHub: CLI smoke from checkout and snapshot on
-macOS and Ubuntu 24.04 arm64, Desktop GUI on macOS.
+OpenCode 2.4.2 with a fake GitHub: CLI smoke from checkout and snapshot on
+macOS. Ubuntu 24.04 arm64 and the Desktop GUI on macOS were tested with an
+earlier OpenCode release.
 
 ## The GitHub view (you)
 
@@ -50,6 +51,13 @@ commit `name`/`email`, and `useSystemGitConfig`.
 | owner matches no account, `OCG_ACCOUNT=none`, any other command | untouched: plain OpenCode with your own git and `gh` |
 | a permission is denied or declined | the command runs without GitHub credentials, with a note |
 
+`git` and `gh` are also recognized inside `$(…)` and backquotes, shell functions,
+loops and `if`/`case`, `bash -c`/`sh -c`, `eval`, here-documents fed to a shell, and
+behind wrappers such as `timeout`, `nice`, `xargs`, `env` and `sudo`; `cd`,
+`pushd` and `export OCG_ACCOUNT=…` are followed. Program names taken from
+variables (`$GH pr list`), aliases and scripts on disk are not: put
+`OCG_ACCOUNT=<account>` in front of those commands yourself.
+
 ## Permissions
 
 One table per account, with optional per-org rows (`account@org`) that
@@ -63,7 +71,7 @@ api-other and remove, which ask. All of it is editable (GUI next milestone);
 
 ## Install
 
-Requires [OpenCode](https://opencode.ai) 2.2.6+ (CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
+Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
 git clone https://github.com/p-w-rs/oc-github.git && cd oc-github
@@ -99,7 +107,7 @@ it; ask them to approve the app, or use another app's `clientId`.
 
 ```sh
 pixi run --locked test            # fake GitHub (device flow, API, SSO headers, git http-backend) + a real local sshd
-pixi run --locked smoke-host      # real OpenCode 2.2.6 CLI, scripted model, fake GitHub
+pixi run --locked smoke-host      # real OpenCode CLI (pinned in the script), scripted model, fake GitHub
 pixi run --locked smoke-snapshot  # same, from an installed snapshot
 pixi run desktop-dev start        # isolated OpenCode Desktop with a fake GitHub (approve: curl http://<host>/__approve)
 ```
