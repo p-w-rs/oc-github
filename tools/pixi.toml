@@ -1,0 +1,11 @@
+# oc-github's own command-line tools: installed with Pixi into the plugin's data folder, never system-wide.
+[workspace]
+name = "oc-github-tools"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+git = "2.*"
+git-lfs = "3.*"
+gh = "2.*"
+openssh = "10.*"

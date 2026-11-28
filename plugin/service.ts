@@ -1,8 +1,9 @@
 import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import { access } from "node:fs/promises"
-import { PolicyStore, Redactor, RunDir, SecretRequests, Vault, type PermissionBridge, type ShellCaller, type Supply } from "oc-secure-kit"
-import { ghNeed, gitNeed, invocations, parseRemote, type Invocation, type RepoRef } from "./commands.js"
+import { fileURLToPath } from "node:url"
+import { PolicyStore, Redactor, RunDir, SecretRequests, ToolEnv, Vault, type PermissionBridge, type ShellCaller, type Supply } from "oc-secure-kit"
+import { ghNeed, gitNeed, invocations, known, parseRemote, unexpanded, type Invocation, type RepoRef } from "./commands.js"
 import { discover, endpoints, pollDeviceFlow, refreshToken, startDeviceFlow, type DeviceCode, type Endpoints } from "./github.js"
 import {
   DEFAULT_CLIENT_ID, DEFAULT_SCOPES, orgEntity, REFRESH, secretSlots, SSH_KEY, TOKEN, transportFor, type Account, type Discovery,
@@ -34,6 +35,8 @@ type Choice = { account: Account; owner?: string } | { ambiguous: string } | { n
 
 const gitQuote = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+/** The plugin's own git, gh, git-lfs and ssh: a locked Pixi environment described in tools/ next to the plugin. */
+const TOOLS_MANIFEST = fileURLToPath(new URL("../tools/", import.meta.url))
 
 /** Accounts, vault, permission table and sign-in state of one plugin data directory. */
 export class GitHubService {
@@ -41,6 +44,8 @@ export class GitHubService {
   readonly runBase: string
   readonly knownHosts: string
   readonly signIns = new Map<string, SignIn>()
+  /** The plugin's own git, gh, git-lfs and ssh. */
+  readonly tools: ToolEnv
   #bridge?: PermissionBridge
   #redactorStale = false
 
@@ -51,14 +56,16 @@ export class GitHubService {
     readonly policy: PolicyStore,
     readonly requests: SecretRequests,
     readonly endpointOverride?: (host: string) => Endpoints | undefined,
+    toolsDir?: string,
   ) {
     this.runBase = join(dir, "run")
     this.knownHosts = join(dir, "known_hosts")
+    this.tools = new ToolEnv({ plugin: PLUGIN_ID, manifestDir: TOOLS_MANIFEST, dir: toolsDir ?? join(dir, "tools") })
   }
 
-  static async open(dir: string, endpointOverride?: (host: string) => Endpoints | undefined): Promise<GitHubService> {
+  static async open(dir: string, endpointOverride?: (host: string) => Endpoints | undefined, toolsDir?: string): Promise<GitHubService> {
     const [store, vault, policy, requests] = await Promise.all([AccountStore.open(dir), Vault.open({ dir, plugin: PLUGIN_ID }), PolicyStore.open(dir), SecretRequests.open(dir)])
-    const service = new GitHubService(dir, store, vault, policy, requests, endpointOverride)
+    const service = new GitHubService(dir, store, vault, policy, requests, endpointOverride, toolsDir)
     await service.refreshRedactor()
     vault.onChange(() => { service.#redactorStale = true })
     await RunDir.sweep(service.runBase)
@@ -109,15 +116,39 @@ export class GitHubService {
     return { none: true }
   }
 
-  async #refFor(invocation: Invocation, target: string | undefined): Promise<{ ref?: RepoRef; remote?: string; repo?: Awaited<ReturnType<typeof readRepo>> }> {
-    if (target?.startsWith("url:")) { const ref = parseRemote(target.slice(4)); return ref ? { ref } : {} }
+  /**
+   * The repo a git invocation talks to: from a URL in the command, or a remote of the repo it runs in. `unknown` means the
+   * command names it with a shell variable (`git push "$URL"`, `git clone https://github.com/$OWNER/x`): only the shell
+   * knows which, so no single owner decides the account.
+   */
+  async #refFor(invocation: Invocation, target: string | undefined): Promise<{ ref?: Partial<RepoRef>; unknown?: boolean; remote?: string; repo?: Awaited<ReturnType<typeof readRepo>> }> {
+    if (target?.startsWith("url:")) {
+      const url = target.slice(4)
+      const ref = parseRemote(url)
+      if (!unexpanded(url)) return ref ? { ref } : {}
+      return { ref: known(ref) ?? {}, unknown: true }
+    }
     const repo = await readRepo(invocation.cwd)
-    if (!repo) return {}
     const wanted = target?.startsWith("remote:") ? target.slice(7) : ""
+    if (unexpanded(wanted)) {
+      // A remote named by a variable: its host is most likely the default remote's; its owner is unknown.
+      const fallback = repo && (repo.upstreamRemote || (repo.remotes.origin ? "origin" : Object.keys(repo.remotes)[0]))
+      const host = fallback ? parseRemote(repo.remotes[fallback] ?? "")?.host : undefined
+      return { ref: host ? { host } : {}, unknown: true, ...(fallback && { remote: fallback }), ...(repo && { repo }) }
+    }
+    if (!repo) return {}
     const name = wanted || repo.upstreamRemote || (repo.remotes.origin ? "origin" : Object.keys(repo.remotes)[0])
     const url = name ? repo.remotes[name] : undefined
     const ref = url ? parseRemote(url) : undefined
     return { ...(ref && { ref }), ...(name && { remote: name }), repo }
+  }
+
+  /** Permission entities for a check: the owner's row, or for an owner only known when the command runs, every row of the account. */
+  async #entities(account: Account, owner: string | undefined, unknown: boolean): Promise<string[]> {
+    const discovery = await this.store.discovery(account.id)
+    const orgs = new Set((discovery?.orgs ?? []).map(org => org.login.toLowerCase()))
+    if (unknown) return [account.id, ...[...orgs].map(org => orgEntity(account.id, org))]
+    return [owner && orgs.has(owner.toLowerCase()) ? orgEntity(account.id, owner) : account.id]
   }
 
   /** Decides account and permission checks for every git/gh invocation in a command. */
@@ -127,43 +158,48 @@ export class GitHubService {
     const plans: Plan[] = []
     for (const invocation of found) {
       let choice: Choice
-      const checks: { capability: string; owner?: string }[] = []
-      let network = false, gh = false
+      const capabilities: string[] = []
+      let network = false, gh = false, owner: string | undefined, unknown = false
       if (invocation.tool === "git") {
         const need = gitNeed(invocation.args)
         if (!need) continue
-        const { ref, remote, repo } = await this.#refFor(invocation, need.target)
+        const located = await this.#refFor(invocation, need.target)
+        const { ref, remote, repo } = located
+        unknown = !!located.unknown
         // Purely local identity commands outside a known repo stay with the system git.
         if (!ref && !invocation.account) continue
         choice = await this.choose(invocation.account, ref)
         network = need.network
+        owner = ref?.owner
         if ("account" in choice) {
-          for (const capability of need.capabilities) checks.push({ capability, ...(ref?.owner && { owner: ref.owner }) })
-          if (need.pushTo?.length && repo && remote) {
+          capabilities.push(...need.capabilities)
+          // A push to a repo named by a variable may go to its default branch: check it as if it did.
+          if (need.pushTo?.length && unknown) capabilities.push("push-default-branch")
+          else if (need.pushTo?.length && repo && remote) {
             const defaultBranch = await repo.defaultBranch(remote)
             const targets = need.pushTo.map(branch => branch === "HEAD" ? repo.branch : branch)
             const isDefault = (branch?: string) => branch === "*" || (defaultBranch ? branch === defaultBranch : branch === "main" || branch === "master")
-            if (targets.some(isDefault)) checks.push({ capability: "push-default-branch", ...(ref?.owner && { owner: ref.owner }) })
+            if (targets.some(isDefault)) capabilities.push("push-default-branch")
           }
         }
       } else {
-        const host = undefined
-        const need = ghNeed(invocation.args, host)
+        const need = ghNeed(invocation.args, undefined)
         if (need.skip) continue
         gh = true
         network = true
-        let ref: Partial<RepoRef> | undefined = need.target
-        if (!ref && need.usesRepo) ref = (await this.#refFor(invocation, undefined)).ref
+        unknown = unexpanded(need.target?.owner) || unexpanded(need.target?.repo) || unexpanded(need.target?.host)
+        let ref: Partial<RepoRef> | undefined = need.target ? known(need.target) : undefined
+        if (!need.target && need.usesRepo) ref = (await this.#refFor(invocation, undefined)).ref
         choice = await this.choose(invocation.account, ref)
-        checks.push({ capability: need.capability, ...(ref?.owner && { owner: ref.owner }) })
+        owner = ref?.owner
+        capabilities.push(need.capability)
       }
       if ("none" in choice) continue
       if ("ambiguous" in choice) return { note: `${choice.ambiguous} Nothing was supplied. Use the conversation to decide, or ask the user, then rerun with OCG_ACCOUNT=<account> (or OCG_ACCOUNT=none for the system git).`, isolate: true }
-      const discovery = await this.store.discovery(choice.account.id)
-      const orgs = new Set((discovery?.orgs ?? []).map(org => org.login.toLowerCase()))
+      const entities = await this.#entities(choice.account, owner, unknown)
       plans.push({
         account: choice.account, network, gh, ...(choice.owner && { owner: choice.owner }),
-        checks: checks.map(check => ({ capability: check.capability, entity: check.owner && orgs.has(check.owner.toLowerCase()) ? orgEntity(choice.account.id, check.owner) : choice.account.id })),
+        checks: capabilities.flatMap(capability => entities.map(entity => ({ capability, entity }))),
       })
     }
     if (!plans.length) return undefined
@@ -206,17 +242,37 @@ export class GitHubService {
     return this.#supply(plan, notes)
   }
 
+  /**
+   * The plugin's own tools for one command: its git, gh and git-lfs first on PATH, its ssh for git, and git-lfs's
+   * filters. While they are still being installed, the command uses whatever the system has, with a note.
+   */
+  async #ownTools(notes: string[]): Promise<{ path?: string[]; ssh: string; lfs: string[] }> {
+    const shims = await this.tools.shims().catch(() => undefined)
+    const [ssh, lfs] = shims ? await Promise.all([this.tools.bin("ssh"), this.tools.bin("git-lfs")]) : []
+    if (!shims || !ssh || !lfs) {
+      notes.push(`${PLUGIN_ID} is still installing its own git, gh and git-lfs (once per version, a few minutes); this command used the ones on this computer, if any.`)
+      return { ssh: "ssh", lfs: [] }
+    }
+    const filter = (args: string) => gitQuote(`${shellQuote(lfs)} ${args}`)
+    return {
+      path: [shims], ssh: shellQuote(ssh),
+      lfs: ['[filter "lfs"]', `\tclean = ${filter("clean -- %f")}`, `\tsmudge = ${filter("smudge -- %f")}`, `\tprocess = ${filter("filter-process")}`, "\trequired = true"],
+    }
+  }
+
   /** Credentials removed for this command: no git/gh login, no prompts. Used when denied or the account is unclear. */
   async #isolated(notes: string[]): Promise<Supply> {
     const runDir = await RunDir.create(this.runBase)
-    const config = await runDir.write("gitconfig", "[credential]\n\thelper =\n")
+    const tools = await this.#ownTools(notes)
+    const config = await runDir.write("gitconfig", ["[credential]", "\thelper =", ...tools.lfs].join("\n") + "\n")
     await runDir.write("gh/config.yml", "prompt: disabled\n")
     return {
       env: {
         GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: config, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
-        GIT_SSH_COMMAND: "ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/dev/null",
+        GIT_SSH_COMMAND: `${tools.ssh} -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=/dev/null`,
         GH_TOKEN: "", GH_ENTERPRISE_TOKEN: "", GH_CONFIG_DIR: runDir.file("gh"), GH_PROMPT_DISABLED: "1", SSH_AUTH_SOCK: "",
       },
+      ...(tools.path && { path: tools.path }),
       notes, secrets: false, runDir,
     }
   }
@@ -228,6 +284,7 @@ export class GitHubService {
     const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
     let secrets = false
     try {
+      const tools = await this.#ownTools(notes)
       const transport = transportFor(account, plan.owner)
       const usesSsh = account.transport === "ssh" || Object.values(account.ownerTransport ?? {}).includes("ssh")
       let token: string | undefined
@@ -262,6 +319,8 @@ export class GitHubService {
         : [`[url ${gitQuote(`https://${host}/${prefix}`)}]`, `\tinsteadOf = ${gitQuote(`git@${host}:${prefix}`)}`, `\tinsteadOf = ${gitQuote(`ssh://git@${host}/${prefix}`)}`]
       if (account.transport !== "none") lines.push(...rewrite(account.transport))
       for (const [owner, to] of Object.entries(account.ownerTransport ?? {})) lines.push(...rewrite(to, `${owner}/`))
+      // Large files through the plugin's own git-lfs (after any layered user config, so these win).
+      lines.push(...tools.lfs)
       env.GIT_CONFIG_GLOBAL = await runDir.write("gitconfig", lines.join("\n") + "\n")
 
       if (usesSsh && plan.network) {
@@ -272,7 +331,7 @@ export class GitHubService {
           else if (transport === "ssh") notes.push(`${account.id} has no SSH key yet: call github_ssh_keygen account=${account.id}.`)
         }
         if (key && !isAbsolute(key)) key = resolve(key)
-        env.GIT_SSH_COMMAND = ["ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...(key ? ["-i", shellQuote(key)] : ["-o", "IdentityFile=/dev/null"]),
+        env.GIT_SSH_COMMAND = [tools.ssh, "-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...(key ? ["-i", shellQuote(key)] : ["-o", "IdentityFile=/dev/null"]),
           "-o", `UserKnownHostsFile=${shellQuote(this.knownHosts)}`, "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes"].join(" ")
         env.SSH_AUTH_SOCK = ""
       }
@@ -286,7 +345,7 @@ export class GitHubService {
         else { env.GH_ENTERPRISE_TOKEN = token ?? ""; env.GH_TOKEN = "" }
       }
       if (secrets) await this.syncRedactor()
-      return { env, notes, secrets, runDir }
+      return { env, notes, secrets, runDir, ...(tools.path && { path: tools.path }) }
     } catch (error) {
       await runDir.remove().catch(() => {})
       throw error

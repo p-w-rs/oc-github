@@ -41,11 +41,17 @@ if (process.argv.includes("--snapshot")) {
   await verifyRelease(pluginPath)
   console.log(`Using snapshot ${pluginPath}`)
 }
+// The plugin's own git, gh and git-lfs, from the loaded copy's tools/ (what the installer does), shared with the tests.
+const { ToolEnv } = await import("oc-secure-kit")
+const toolsDir = path.join(root, ".local", "test-tools")
+const ownTools = new ToolEnv({ plugin: "oc-github", manifestDir: path.join(pluginPath, "tools"), dir: toolsDir })
+await ownTools.ensure(line => console.log(line))
+const ownGit = path.join(await ownTools.root(), "shims", "git")
 
 const calls = [
   { name: "github_account_upsert", input: { id: "work", host: github.host, label: "Work account" } },
   { name: "github_signin", input: { id: "work", wait: 30 } },
-  { name: "shell", input: { description: "Clone and push", command: `git clone -q ${github.web}/acme/app.git app && cd app && git commit -q --allow-empty -m smoke && git push -q origin HEAD:smoke && git log -1 --format='%an <%ae>' && echo PUSH_OK` } },
+  { name: "shell", input: { description: "Clone and push", command: `command -v git && git clone -q ${github.web}/acme/app.git app && cd app && git commit -q --allow-empty -m smoke && git push -q origin HEAD:smoke && git log -1 --format='%an <%ae>' && echo PUSH_OK` } },
   { name: "shell", input: { description: "Plain command", command: "env | grep -cE '^(GIT_CONFIG_GLOBAL|GH_TOKEN|GH_ENTERPRISE_TOKEN)=' || true" } },
 ]
 const toolResults = []
@@ -81,7 +87,7 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
 await writeFile(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify({
   $schema: "https://opencode.ai/config.json", model: "probe/probe",
-  plugins: [{ package: pluginPath, options: { endpoints: { [github.host]: { web: github.web, api: github.api } } } }],
+  plugins: [{ package: pluginPath, options: { endpoints: { [github.host]: { web: github.web, api: github.api } }, toolsDirectory: toolsDir } }],
   providers: { probe: {
     package: "@opencode/ai/providers/openai-compatible",
     settings: { baseURL: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "synthetic-not-a-secret" },
@@ -114,6 +120,7 @@ try {
   assert.ok(!all.includes(TOKEN), "the token never reaches the model")
   assert.match(all, /"signedInAs": "jdoe"/)
   assert.match(all, /PUSH_OK/, "native git clone + push with the account's login")
+  assert.ok(all.includes(ownGit), `the command ran the plugin's own git (${ownGit}), not the system's`)
   assert.match(all, /Test User <4242\+jdoe@users\.noreply/, "account commit identity")
   assert.match(toolResults.at(-1), /^0\b|"0\\n|\b0\n/, "a plain command gets nothing")
   if (pluginPath !== root) await (await import("./install.mjs")).verifyRelease(pluginPath)

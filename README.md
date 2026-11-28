@@ -12,7 +12,8 @@ classification, permissions, the GUI (Review pane via `/github` or the + menu,
 and Settings → GitHub) and encrypted export/import work. Tested against real
 github.com with an SSO organization (sign-in, API, HTTPS git) and against real
 OpenCode 2.4.2 with a fake GitHub: CLI smoke from checkout and snapshot on
-macOS. Ubuntu 24.04 arm64 and the Desktop GUI on macOS were tested with an
+macOS, with the plugin's own git, gh and git-lfs (also with no developer tools on
+the PATH). Ubuntu 24.04 arm64 and the Desktop GUI on macOS were tested with an
 earlier OpenCode release.
 
 ## The GitHub view (you)
@@ -45,7 +46,7 @@ commit `name`/`email`, and `useSystemGitConfig`.
 
 | Command | What happens |
 |---|---|
-| `git clone/fetch/pull/push/ls-remote`, or `gh ...`, for an owner one account reaches | that account's login (and key) for this command only; the user's git config, keychain and `~/.ssh` are ignored |
+| `git clone/fetch/pull/push/ls-remote`, or `gh ...`, for an owner one account reaches | that account's login (and key) for this command only, with the plugin's own git, gh and git-lfs; the user's git config, keychain and `~/.ssh` are ignored |
 | `git commit` etc. in such a repo | the account's commit name/email |
 | the owner matches several accounts, or none can be told | no credentials; the result tells the agent to decide from context or ask, then use `OCG_ACCOUNT=<account>` |
 | owner matches no account, `OCG_ACCOUNT=none`, any other command | untouched: plain OpenCode with your own git and `gh` |
@@ -56,7 +57,23 @@ loops and `if`/`case`, `bash -c`/`sh -c`, `eval`, here-documents fed to a shell,
 behind wrappers such as `timeout`, `nice`, `xargs`, `env` and `sudo`; `cd`,
 `pushd` and `export OCG_ACCOUNT=…` are followed. Program names taken from
 variables (`$GH pr list`), aliases and scripts on disk are not: put
-`OCG_ACCOUNT=<account>` in front of those commands yourself.
+`OCG_ACCOUNT=<account>` in front of those commands yourself. `pixi run`/`pixi exec`,
+`flock`, `su -c`, `runuser` and `script` are followed too. An owner the shell fills in
+(`gh api repos/$OWNER/x`, `git clone https://github.com/$ORG/x`) is not taken as a
+name: the one account on that host is used, checked against all of its permission
+rows, or the agent is asked to say which.
+
+## Its own tools
+
+oc-github brings its own `git`, `gh`, `git-lfs` and `ssh`: conda-forge packages
+installed with Pixi into `~/.local/share/oc-github/tools` (about 280 MB, once per
+version). `pixi run --locked install` sets them up, and the plugin repairs them
+when OpenCode loads it. Commands it handles run with these tools first on their
+PATH, so they work the same on every computer, even one without git or gh.
+Everything else stays plain OpenCode with whatever your system has. If the tools
+are not installed yet (for example, the install ran offline), handled commands use
+your system's git and gh, with a note, while the plugin installs them. Nothing is
+installed system-wide, and old versions of the tools are removed automatically.
 
 ## Permissions
 
@@ -74,11 +91,11 @@ api-other and remove, which ask. All of it is editable (GUI next milestone);
 Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
-git clone https://github.com/p-w-rs/oc-github.git && cd oc-github
-pixi run --locked install          # runs the tests, then installs a verified snapshot into your OpenCode config
+pixi exec git clone https://github.com/p-w-rs/oc-github.git && cd oc-github   # git from conda-forge
+pixi run --locked install          # runs the tests, sets up its own tools, then installs a verified snapshot
 ```
 
-Restart OpenCode (or `/reload`). Then open **Settings → GitHub** (or `/github` in a session) and add an account, or from a terminal: `pixi run signin work`.
+OpenCode picks up the change by itself (or use `/reload`). Then open **Settings → GitHub** (or `/github` in a session) and add an account, or from a terminal: `pixi run signin work`.
 Agents can also set things up for you when you ask.
 
 ```sh
@@ -87,7 +104,7 @@ pixi run --locked rollback         # back to the previous snapshot
 pixi run --locked uninstall        # removes only this plugin's entry; your data stays
 ```
 
-Updating: `git pull && pixi run --locked install`. Accounts, sign-ins and permissions live in
+Updating: `pixi exec git pull && pixi run --locked install`. Accounts, sign-ins and permissions live in
 `~/.local/share/oc-github` and survive updates; move them between computers with **Export** / **Import** in the view.
 
 ## Signing in from a terminal
@@ -106,7 +123,8 @@ it; ask them to approve the app, or use another app's `clientId`.
 ## Development
 
 ```sh
-pixi run --locked test            # fake GitHub (device flow, API, SSO headers, git http-backend) + a real local sshd
+pixi run --locked test            # fake GitHub (device flow, API, SSO headers, git http-backend) + a real local sshd;
+                                  # installs the plugin's own tools once into .local/test-tools
 pixi run --locked smoke-host      # real OpenCode CLI (pinned in the script), scripted model, fake GitHub
 pixi run --locked smoke-snapshot  # same, from an installed snapshot
 pixi run desktop-dev start        # isolated OpenCode Desktop with a fake GitHub (approve: curl http://<host>/__approve)

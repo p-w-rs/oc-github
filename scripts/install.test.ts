@@ -7,11 +7,15 @@ import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "no
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parse } from "jsonc-parser"
+import { ToolEnv } from "oc-secure-kit"
 
 const root = resolve(import.meta.dirname, "..")
 const home = await mkdtemp(join(tmpdir(), "ocm-install-"))
 after(async () => { await rm(home, { recursive: true, force: true }) })
-const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data") }
+// The plugin's own tools go to the folder its entry names (shared with the other tests); Pixi keeps the developer's cache.
+const toolsDir = join(root, ".local", "test-tools")
+const pixiCache = process.env.PIXI_CACHE_DIR ?? JSON.parse(spawnSync(process.env.PIXI_EXE ?? "pixi", ["info", "--json"], { encoding: "utf8" }).stdout).cache_dir as string
+const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"), PIXI_CACHE_DIR: pixiCache }
 const configPath = join(home, "config", "opencode", "opencode.jsonc")
 const releases = join(home, "data", "oc-github", "releases")
 
@@ -27,15 +31,17 @@ test("install, keep options and comments, detect tampering, roll back, uninstall
   await writeFile(configPath, `{
   // my settings
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["/some/other/plugin", { "package": "${root}", "options": { "autoPick": false } }]
+  "plugins": ["/some/other/plugin", { "package": "${root}", "options": { "autoPick": false, "toolsDirectory": "${toolsDir}" } }]
 }
 `)
-  // 1. Fresh snapshot replaces the development link and keeps its options.
+  // 1. Fresh snapshot replaces the development link and keeps its options; the plugin's own tools are set up first.
   const first = install()
   assert.equal(first.code, 0, first.out)
+  assert.doesNotMatch(first.out, /Could not install/)
   const snapshot = (await state()).current as string
   assert.ok(snapshot.startsWith(releases), snapshot)
-  assert.deepEqual(await entries(), ["/some/other/plugin", { package: snapshot, options: { autoPick: false } }])
+  assert.deepEqual(await entries(), ["/some/other/plugin", { package: snapshot, options: { autoPick: false, toolsDirectory: toolsDir } }])
+  assert.equal(await new ToolEnv({ plugin: "oc-github", manifestDir: join(snapshot, "tools"), dir: toolsDir }).ready(), true, "the snapshot ships tools/ and its tools are installed")
   assert.match(await readFile(configPath, "utf8"), /\/\/ my settings/)
   assert.ok((await readdir(join(home, "config", "opencode"))).some(name => name.endsWith(".bak")), "backup made")
   assert.match(install("--status").out, /Verified: \d+ files intact/)

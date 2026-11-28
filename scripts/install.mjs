@@ -63,12 +63,13 @@ export async function verifyRelease(target) {
 export async function deploy() {
   try { await stat(join(root, "dist", "gui-experimental.cjs")) }
   catch { throw new Error("The GUI bundle is not built (dist/gui-experimental.cjs). Run: pixi run --locked build") }
-  const scratch = join(root, ".local", "pack")
-  await mkdir(scratch, { recursive: true })
-  for (const old of await readdir(scratch)) if (old.endsWith(".tgz")) await unlink(join(scratch, old))
-  const [info] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", scratch, "--cache", join(root, ".local", "npm-cache")], root))
-  const tarball = join(scratch, info.filename)
-  const fingerprint = sha256(Buffer.concat([await readFile(tarball), Buffer.from(`${process.platform}-${process.arch}`)]))
+  // The files npm would publish (package.json `files`), copied as they are: no archive, so no system tar is needed.
+  const [info] = JSON.parse(run("npm", ["pack", "--dry-run", "--json", "--cache", join(root, ".local", "npm-cache")], root))
+  const packed = info.files.map(file => file.path).sort()
+  for (const file of packed) if (isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw new Error(`Invalid path from npm pack: ${file}`)
+  const hash = createHash("sha256")
+  for (const file of packed) hash.update(file).update("\0").update(await readFile(join(root, file))).update("\0")
+  const fingerprint = hash.update(`${process.platform}-${process.arch}`).digest("hex")
   const directory = releasesDir()
   const target = join(directory, `${info.version}-${fingerprint.slice(0, 12)}`)
   await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -83,7 +84,10 @@ export async function deploy() {
   const staging = join(directory, `.staging-${randomUUID()}`)
   await mkdir(staging, { mode: 0o700 })
   try {
-    run("tar", ["-xzf", tarball, "-C", staging, "--strip-components=1"], root)
+    for (const file of packed) {
+      await mkdir(dirname(join(staging, file)), { recursive: true })
+      await copyFile(join(root, file), join(staging, file))
+    }
     run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(root, ".local", "npm-cache")], staging)
     // Runtime dependencies must resolve from the snapshot itself.
     const check = spawnSync(process.execPath, ["--input-type=module", "-e",
@@ -130,6 +134,40 @@ async function prune(state) {
     removed.push(snapshot.path)
   }
   return removed
+}
+
+/**
+ * Installs the plugin's own git, gh and git-lfs (a locked Pixi environment in its data folder), so the first command
+ * already has them. Uses the target's own copy of oc-secure-kit and tools manifest. A failure is reported, not fatal:
+ * the plugin retries when it starts, and commands use the system's tools meanwhile.
+ */
+async function installTools(target) {
+  // Where the plugin will look: its entry's dataDirectory / toolsDirectory options, else the default data folder.
+  const options = await entryOptions().catch(() => ({}))
+  const dataDir = typeof options.dataDirectory === "string" ? options.dataDirectory
+    : process.env.OC_GITHUB_DATA_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), NAME)
+  const toolsDir = typeof options.toolsDirectory === "string" ? options.toolsDirectory : join(dataDir, "tools")
+  const script = `
+    const { ToolEnv } = await import("oc-secure-kit")
+    const tools = new ToolEnv({ plugin: ${JSON.stringify(NAME)}, manifestDir: ${JSON.stringify(join(target, "tools"))}, dir: ${JSON.stringify(toolsDir)} })
+    await tools.ensure(line => console.log(line))
+    await tools.prune()`
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: target, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] })
+  if (result.status !== 0) console.warn(`Could not install ${NAME}'s own git, gh and git-lfs now (${(result.stderr || "").trim().split("\n").pop()}); the plugin retries when OpenCode loads it.`)
+}
+
+/** Options of this plugin's entry in the OpenCode config (the same file updateConfig edits). */
+async function entryOptions() {
+  for (const name of ["opencode.jsonc", "opencode.json"]) {
+    let source
+    try { source = await readFile(join(configDir(), name), "utf8") }
+    catch (error) { if (error.code === "ENOENT") continue; throw error }
+    const config = parse(source, [], { allowTrailingComma: true })
+    const entry = (Array.isArray(config?.plugins) ? config.plugins : []).find(item =>
+      item && typeof item === "object" && typeof item.package === "string" && (item.package === root || item.package.startsWith(`${releasesDir()}/`)))
+    return entry?.options && typeof entry.options === "object" ? entry.options : {}
+  }
+  return {}
 }
 
 /** Points the config's entry for this plugin at `target` (or removes it). Keeps options, comments and other plugins. */
@@ -236,6 +274,7 @@ async function main(args) {
       target = state.previous
     } else target = await deploy()
     if (target !== root) await verifyRelease(target)
+    await installTools(target)
     const result = await updateConfig(target)
     const next = { current: target, dev: target === root || undefined, previous: state.current && state.current !== target ? state.current : state.previous }
     await writeState(next)

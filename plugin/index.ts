@@ -15,11 +15,14 @@ export interface GitHubOptions {
   readonly dataDirectory?: string
   /** Per-host API/web base URLs, for unusual GitHub Enterprise setups (and tests). */
   readonly endpoints?: Readonly<Record<string, Endpoints>>
+  /** Absolute path for the plugin's own git, gh and git-lfs; default `<dataDirectory>/tools`. */
+  readonly toolsDirectory?: string
 }
 
 export function parseOptions(raw: unknown): GitHubOptions {
   const options = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
   if (options.dataDirectory !== undefined && typeof options.dataDirectory !== "string") throw new Error(`${PLUGIN_ID}: dataDirectory must be a string`)
+  if (options.toolsDirectory !== undefined && (typeof options.toolsDirectory !== "string" || !isAbsolute(options.toolsDirectory))) throw new Error(`${PLUGIN_ID}: toolsDirectory must be an absolute path`)
   let endpoints: Record<string, Endpoints> | undefined
   if (options.endpoints !== undefined) {
     if (!options.endpoints || typeof options.endpoints !== "object") throw new Error(`${PLUGIN_ID}: endpoints must map host -> { web, api }`)
@@ -32,7 +35,10 @@ export function parseOptions(raw: unknown): GitHubOptions {
       endpoints[host.toLowerCase()] = { web: entry.web.replace(/\/$/, ""), api: entry.api.replace(/\/$/, "") }
     }
   }
-  return { ...(options.dataDirectory !== undefined && { dataDirectory: options.dataDirectory as string }), ...(endpoints && { endpoints }) }
+  return {
+    ...(options.dataDirectory !== undefined && { dataDirectory: options.dataDirectory as string }), ...(endpoints && { endpoints }),
+    ...(options.toolsDirectory !== undefined && { toolsDirectory: options.toolsDirectory as string }),
+  }
 }
 
 const warn = (message: string, error?: unknown) =>
@@ -46,8 +52,10 @@ export function createPlugin(): Plugin.Plugin {
       const cleanup = async () => { await Promise.allSettled(registrations.splice(0).reverse().map(async item => item.dispose())) }
       try {
         const options = parseOptions(ctx.options)
-        const service = await GitHubService.open(pluginDataDir(PLUGIN_ID, options.dataDirectory), options.endpoints ? host => options.endpoints![host] : undefined)
+        const service = await GitHubService.open(pluginDataDir(PLUGIN_ID, options.dataDirectory), options.endpoints ? host => options.endpoints![host] : undefined, options.toolsDirectory)
         registrations.push({ dispose: () => service.dispose() })
+        // The installer sets up the plugin's own git, gh and git-lfs; this repairs a missing one and removes old versions.
+        void service.tools.ensure().then(() => service.tools.prune()).catch(error => warn("could not install its own git, gh and git-lfs", error))
         const root = sessionRoots(async sessionID => (await ctx.session.get({ sessionID: sessionID as never })).parentID ?? undefined)
         const bridge = new PermissionBridge({ plugin: PLUGIN_ID, policy: service.policy, fallback: defaultEffect, parent: parentEntity, root })
         registrations.push(await bridge.install(ctx.permission as unknown as PermissionHost))

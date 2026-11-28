@@ -228,7 +228,9 @@ export function createTools(service: GitHubService): ToolDefinition[] {
         const scratch = await RunDir.create(service.runBase)
         let privateKey: string, publicKey: string
         try {
-          const result = await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", `oc-github:${account.id}`, "-f", scratch.file("key")])
+          // The plugin's own ssh-keygen (waits for its tools if they are still being installed).
+          const keygen = (await service.tools.binWhenReady("ssh-keygen", 5 * 60_000)) ?? "ssh-keygen"
+          const result = await run(keygen, ["-q", "-t", "ed25519", "-N", "", "-C", `oc-github:${account.id}`, "-f", scratch.file("key")])
           if (result.code !== 0) throw new Error(`ssh-keygen failed: ${result.stderr.trim()}`)
           privateKey = await readFile(scratch.file("key"), "utf8")
           publicKey = (await readFile(scratch.file("key.pub"), "utf8")).trim()

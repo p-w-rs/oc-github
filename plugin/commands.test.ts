@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { ghNeed, gitNeed, invocations, parseRemote, parseRepoArg, tokenize } from "./commands.js"
+import { ghNeed, gitNeed, invocations, known, parseRemote, parseRepoArg, tokenize, unexpanded } from "./commands.js"
 
 test("tokenizer handles quotes, escapes and operators", () => {
   assert.deepEqual(tokenize(`cd "my dir" && git commit -m 'a; b' | cat; echo x\\ y`), ["cd", "my dir", "&&", "git", "commit", "-m", "a; b", "|", "cat", ";", "echo", "x y"])
@@ -106,6 +106,25 @@ test("wrappers: options and their values are skipped to find the command", () =>
   assert.deepEqual(found("command -v git; type gh; which git; timeout 5 sleep 1"), [])
 })
 
+test("wrappers that take a command in other ways: pixi run/exec, flock, su, runuser, script", () => {
+  const cases: [string, string][] = [
+    ["pixi run git push", "git push @/w"], ["pixi run -e dev --frozen gh pr list", "gh pr list @/w"], ["pixi run --manifest-path x/pixi.toml OCG_ACCOUNT=w git push", "git push @/w as w"],
+    ["pixi --color never run --locked git fetch", "git fetch @/w"], ["pixi exec gh pr list", "gh pr list @/w"], ["pixi exec --spec git -s gh --with x gh pr view 1", "gh pr view 1 @/w"],
+    ["pixi exec -c conda-forge -p linux-64 git fetch", "git fetch @/w"],
+    ["flock /tmp/lock git push", "git push @/w"], ["flock -w 10 /tmp/lock gh pr list", "gh pr list @/w"], ["flock --timeout=5 -x lock git fetch", "git fetch @/w"],
+    ["flock /tmp/lock -c 'cd sub && git push'", "git push @/w/sub"], ["flock -n lock --command 'gh pr list'", "gh pr list @/w"],
+    ["su -c 'git push' bob", "git push @/w"], ["su bob -c 'cd app && gh pr list'", "gh pr list @/w/app"], ["su -lc 'git fetch' bob", "git fetch @/w"],
+    ["su --command='git push' bob", "git push @/w"], ["su -s /bin/bash -c 'git push' bob", "git push @/w"], ["OCG_ACCOUNT=w su -c 'git push' bob", "git push @/w as w"],
+    ["runuser -u bob -- git push", "git push @/w"], ["runuser -u bob git fetch", "git fetch @/w"], ["runuser -l bob -c 'gh pr list'", "gh pr list @/w"],
+    ["script -q -c 'git push' /dev/null", "git push @/w"], ["script --command 'gh pr list' log.txt", "gh pr list @/w"],
+    ["script -q /dev/null git push", "git push @/w"], ["script -q -t 0 log.txt gh pr list", "gh pr list @/w"],
+    ["timeout 60 pixi run flock lock git push", "git push @/w"],
+  ]
+  for (const [command, expected] of cases) assert.deepEqual(found(command), [expected], command)
+  // Not commands: a script file, a shell for an interactive login, a typescript without a command, a pixi task name.
+  assert.deepEqual(found("pixi run --script deploy.py; su bob; script log.txt; pixi run test; pixi exec ruff check .; flock lock sleep 1"), [])
+})
+
 test("redirections are not arguments; words that are arguments are not commands", () => {
   assert.deepEqual(invocations("git push 2>&1 | tee log", "/w", "/h"), [{ tool: "git", cwd: "/w", args: ["push"] }])
   assert.deepEqual(found("git fetch 2>/dev/null; gh pr list >out 2>&1 </dev/null; git push origin main &>log"), ["git fetch @/w", "gh pr list @/w", "git push origin main @/w"])
@@ -197,4 +216,23 @@ test("gh targets: -R, repo arguments, --org, api paths, current repo", () => {
   assert.equal(ghNeed(["pr", "list"]).usesRepo, true)
   assert.equal(ghNeed(["repo", "create", "solo"]).usesRepo, false)
   assert.equal(ghNeed(["gist", "list"]).usesRepo, false)
+  // gh fills {owner} and {repo} from the current repo.
+  assert.deepEqual(ghNeed(["api", "repos/{owner}/{repo}/pulls"]), { capability: "read", usesRepo: true })
+})
+
+test("owners the shell fills in ($OWNER, `cmd`) are unknown, not names of an owner", () => {
+  assert.equal(unexpanded("$OWNER"), true); assert.equal(unexpanded("${ORG}x"), true); assert.equal(unexpanded("`id -un`"), true); assert.equal(unexpanded("acme"), false)
+  assert.deepEqual(known({ host: "github.com", owner: "$OWNER", repo: "x" }), { host: "github.com" })
+  assert.deepEqual(known({ owner: "acme", repo: "$R" }), { owner: "acme" })
+  assert.deepEqual(known({ host: "$HOST", owner: "acme" }), { owner: "acme" })
+  // -R "$REPO" names another repo, so the current one is not used either.
+  const repo = ghNeed(["pr", "list", "-R", "$REPO"])
+  assert.equal(repo.usesRepo, false)
+  assert.deepEqual(known(repo.target), {})
+  assert.deepEqual(known(ghNeed(["api", "repos/$OWNER/x/pulls"]).target), {})
+  assert.deepEqual(known(ghNeed(["api", "orgs/acme/repos"]).target), { owner: "acme" })
+  assert.deepEqual(known(ghNeed(["repo", "clone", "$URL"]).target), {})
+  assert.equal(ghNeed(["repo", "clone", "$URL"]).usesRepo, false)
+  assert.deepEqual(known(ghNeed(["repo", "create", "x", "--org", "$ORG"]).target), {})
+  assert.deepEqual(known(parseRemote("https://github.com/$OWNER/x.git")), { host: "github.com" })
 })

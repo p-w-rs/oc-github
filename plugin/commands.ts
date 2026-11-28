@@ -486,6 +486,69 @@ const WRAPPERS = new Map<string, [string, string[], number?]>(Object.entries({
 }))
 // GNU coreutils/findutils as installed by Homebrew on macOS.
 for (const name of ["timeout", "nice", "stdbuf", "xargs"]) WRAPPERS.set(`g${name}`, WRAPPERS.get(name)!)
+/** `pixi run` and `pixi exec` run their remaining arguments as a command: [short options taking a value, long ones]. */
+const PIXI_RUN: [string, string[]] = ["empsw", ["--environment", "--platform", "--manifest-path", "--workspace", "--script", "--config-file", "--auth-file", "--concurrent-downloads", "--concurrent-solves", "--pinning-strategy", "--pypi-keyring-provider", "--tls-root-certs", "--color"]]
+const PIXI_EXEC: [string, string[]] = ["swcp", ["--spec", "--with", "--channel", "--platform", "--auth-file", "--concurrent-downloads", "--concurrent-solves", "--pinning-strategy", "--pypi-keyring-provider", "--tls-root-certs", "--color"]]
+/**
+ * Programs that take a command in less regular ways: `pixi run|exec`, `flock <file> cmd…` / `flock <file> -c '…'`,
+ * `su -c '…'` / `runuser -u user cmd…`, `script -c '…'` (util-linux) and `script <file> cmd…` (BSD and macOS).
+ * Returns the command's words, a command string for a new shell, or undefined when there is none.
+ */
+function wrapped(words: readonly Word[]): { words: Word[] } | { script: string } | undefined {
+  const base = program(words[0])
+  if (base === "pixi") {
+    let index = options(words, 1, "", ["--color"])
+    const sub = words[index]?.text
+    if (sub !== "run" && sub !== "exec") return undefined
+    let script = false
+    index = options(words, index + 1, ...(sub === "run" ? PIXI_RUN : PIXI_EXEC), option => { if (option === "--script" || option === "-s" && sub === "run") script = true })
+    return script ? undefined : { words: words.slice(index) }
+  }
+  if (base === "flock") {
+    const index = options(words, 1, "wE", ["--wait", "--timeout", "--conflict-exit-code"])
+    const next = words[index + 1]?.text
+    if (next === "-c" || next === "--command") return words[index + 2] ? { script: words[index + 2]!.script } : undefined
+    return { words: words.slice(index + 1) }
+  }
+  if (base === "su" || base === "runuser") {
+    let user = false
+    for (let i = 1; i < words.length; i++) {
+      const t = words[i]!.text
+      if (t === "--") return base === "runuser" && user ? { words: words.slice(i + 1) } : undefined
+      if (t.startsWith("--")) {
+        const long = /^--(command|session-command)(?:=([\s\S]*))?$/.exec(t)
+        if (long) return long[2] !== undefined ? { script: long[2] } : words[i + 1] ? { script: words[i + 1]!.script } : undefined
+        if (/^--user(=|$)/.test(t)) user = true
+        if (/^--(group|supp-group|shell|whitelist-environment|user)$/.test(t)) i++
+        continue
+      }
+      if (/^-[A-Za-z]+$/.test(t)) {
+        for (let k = 1; k < t.length; k++) {
+          if (t[k] === "c") return k + 1 < t.length ? { script: t.slice(k + 1) } : words[i + 1] ? { script: words[i + 1]!.script } : undefined
+          if (t[k] === "u") user = true
+          if ("gGswu".includes(t[k]!)) { if (k + 1 === t.length) i++; break }
+        }
+        continue
+      }
+      // `runuser -u <user> cmd …` runs the command directly; su's other words are the user and its shell's arguments.
+      if (base === "runuser" && user) return { words: words.slice(i) }
+    }
+    return undefined
+  }
+  if (base === "script") {
+    for (let i = 1; i < words.length; i++) {
+      const t = words[i]!.text
+      if (t === "--") break
+      const long = /^--command(?:=([\s\S]*))?$/.exec(t)
+      if (long) return long[1] !== undefined ? { script: long[1] } : words[i + 1] ? { script: words[i + 1]!.script } : undefined
+      if (/^-[A-Za-z]*c$/.test(t)) return words[i + 1] ? { script: words[i + 1]!.script } : undefined
+    }
+    // BSD: script [-adeFkpqr] [-t time] [-T fmt] [file [command …]]
+    const index = options(words, 1, "tT", [])
+    return index + 1 < words.length ? { words: words.slice(index + 1) } : undefined
+  }
+  return undefined
+}
 const program = (w?: Word) => w ? w.text.slice(w.text.lastIndexOf("/") + 1) : ""
 const copy = (scope: Scope, exported = scope.exported): Scope => ({ ...scope, exported, stack: [...scope.stack], functions: new Map(scope.functions) })
 /** `"$@"`, `$1`, `"repos/$1"` … inside a function or `bash -c` get the arguments they were called with. */
@@ -595,7 +658,21 @@ function within(scope: Scope, account: string | undefined, params: string[] | un
 }
 
 function run(words: Word[], item: Simple, account: string | undefined, scope: Scope, w: Walk, here = scope.dir): void {
-  for (let spec = WRAPPERS.get(program(words[0])); spec; spec = WRAPPERS.get(program(words[0]))) {
+  for (;;) {
+    const spec = WRAPPERS.get(program(words[0]))
+    if (!spec) {
+      const inner = wrapped(words)
+      if (!inner) break
+      // `flock … -c '…'`, `su -c '…'` and `script -c '…'` run the string in a new shell.
+      if ("script" in inner) { nested(inner.script, { dir: here, exported: account, stack: [], functions: new Map() }, w); return }
+      words = inner.words
+      let index = 0
+      for (; index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]!.text); index++) {
+        if (words[index]!.text.startsWith("OCG_ACCOUNT=")) account = words[index]!.text.slice(12)
+      }
+      words = words.slice(index)
+      continue
+    }
     const base = program(words[0]), split: Word[] = []
     let index = options(words, 1, spec[0], spec[1], (option, value) => {
       if (option === "--chdir" || option === (base === "env" ? "-C" : base === "sudo" ? "-D" : "")) here = at(here, value, w.home)
@@ -714,6 +791,17 @@ export function parseRemote(url: string): RepoRef | undefined {
   if (!match) match = /^[A-Za-z0-9._-]+@([^:/]+):\/?([^/]+)(?:\/([^/]+?))?(?:\.git)?\/?$/.exec(url)
   if (!match) return undefined
   return { host: match[1]!.toLowerCase(), owner: match[2]!, ...(match[3] && { repo: match[3] }) }
+}
+
+/** A value the shell fills in only when the command runs (`$OWNER`, `` `cmd` ``): its text is not the real value. */
+export const unexpanded = (value: string | undefined): boolean => !!value && /[$`]/.test(value)
+
+/** What is known of a repo before the command runs: an owner (or repo, or host) like `$OWNER` is unknown. */
+export function known(ref: Partial<RepoRef> | undefined): Partial<RepoRef> | undefined {
+  if (!ref) return undefined
+  const host = ref.host && !unexpanded(ref.host) ? ref.host : undefined
+  if (!ref.owner || unexpanded(ref.owner)) return host ? { host } : {}
+  return { ...(host && { host }), owner: ref.owner, ...(ref.repo && !unexpanded(ref.repo) && { repo: ref.repo }) }
 }
 
 /** `owner/repo` or `HOST/owner/repo` as gh accepts them. */
@@ -845,7 +933,8 @@ export function ghNeed(args: readonly string[], defaultHost?: string): GhNeed {
   if (!group || ["auth", "config", "alias", "completion", "help", "version", "--version", "-v"].includes(group)) return { capability: "read", usesRepo: false, skip: true }
   const repoFlag = value(args, "-R", "--repo")
   const hostname = value(args, "--hostname")
-  const target = repoFlag ? parseRepoArg(repoFlag, defaultHost) : undefined
+  // `-R "$REPO"`: another repo, only known when the command runs (not the current one).
+  const target = repoFlag ? parseRepoArg(repoFlag, defaultHost) ?? (unexpanded(repoFlag) ? { owner: repoFlag } as RepoRef : undefined) : undefined
   if (group === "api") return apiNeed(args.slice(1), hostname ?? defaultHost)
   const table = GROUPS[group]
   let capability = table ? (sub && table[sub]) ?? (sub && READ_SUBS.has(sub) && group !== "secret" && group !== "variable" ? "read" : table["*"]) : "api-other"
@@ -855,8 +944,8 @@ export function ghNeed(args: readonly string[], defaultHost?: string): GhNeed {
   if (target) explicit = { owner: target.owner, ...(target.repo && { repo: target.repo }), ...(target.host && { host: target.host }) }
   if (group === "repo" && sub && ["clone", "view", "delete", "fork", "edit", "rename", "archive", "unarchive", "sync", "deploy-key", "create", "set-default"].includes(sub)) {
     const [first] = positionals(args.slice(2), ["--source", "-s", "--remote", "-r", "--template", "-p", "--description", "-d", "--homepage", "-h", "--team", "-t", "--gitignore", "-g", "--license", "-l", "--org", "--clone", "--fork-name", "--yes", "-c", "--repo", "-R", "-b", "--branch", "--default-branch"])
-    if (first && first.includes("/")) {
-      const ref = parseRepoArg(first, defaultHost)
+    if (first && (first.includes("/") || unexpanded(first))) {
+      const ref = parseRepoArg(first, defaultHost) ?? (unexpanded(first) ? { owner: first } as RepoRef : undefined)
       if (ref) explicit = { owner: ref.owner, ...(ref.repo && { repo: ref.repo }), ...(ref.host && { host: ref.host }) }
     }
     const org = value(args, "--org")
@@ -873,7 +962,9 @@ function apiNeed(args: readonly string[], host?: string): GhNeed {
   const path = endpoint.replace(/^\/+/, "").replace(/^https?:\/\/[^/]+\/(api\/v3\/)?/, "")
   const parts = path.split(/[/?]/)
   let target: GhNeed["target"]
-  if (parts[0] === "repos" && parts[1] && parts[2]) target = { owner: parts[1], repo: parts[2] }
+  // gh fills `{owner}` and `{repo}` from the current repo.
+  if (/^\{(owner|repo)\}$/.test(parts[1] ?? "")) target = undefined
+  else if (parts[0] === "repos" && parts[1] && parts[2]) target = { owner: parts[1], repo: parts[2] }
   else if ((parts[0] === "orgs" || parts[0] === "users") && parts[1]) target = { owner: parts[1] }
   if (target && host) target = { ...target, host }
   if (path === "graphql") {

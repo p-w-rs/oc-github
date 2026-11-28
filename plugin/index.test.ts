@@ -5,15 +5,19 @@ import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import type { Plugin } from "@opencode/plugin"
-import { PolicyStore, Vault } from "oc-secure-kit"
+import { PolicyStore, ToolEnv, Vault } from "oc-secure-kit"
 import plugin, { createPlugin, parseOptions, PLUGIN_ID } from "./index.js"
 import { startFakeGitHub, type FakeGitHub } from "./testgithub.js"
 import { startSshd, type TestSshd } from "./testsshd.js"
 
 const exec = promisify(execFile)
 const TOKEN = "gho_fakeTokenForTests_0123456789abcdef"
+/** The plugin's own git, gh and git-lfs, installed once per tools version and shared by the test runs. */
+const TOOLS_DIR = fileURLToPath(new URL("../.local/test-tools/", import.meta.url))
+const MANIFEST = fileURLToPath(new URL("../tools/", import.meta.url))
 const REAL_HOME = homedir()
 const REAL_FILES = ["authorized_keys", "known_hosts"].map(name => join(REAL_HOME, ".ssh", name))
 const fingerprint = async () => Promise.all(REAL_FILES.map(async path => createHash("sha256").update(await readFile(path).catch(() => Buffer.from("missing"))).digest("hex")))
@@ -24,6 +28,8 @@ let realBefore: string[]
 let home: string
 
 before(async () => {
+  // Installed with the developer's Pixi before HOME moves to a scratch folder (minutes once, then instant).
+  await new ToolEnv({ plugin: "oc-github", manifestDir: MANIFEST, dir: TOOLS_DIR }).ensure(line => console.log(line))
   realBefore = await fingerprint()
   home = await mkdtemp(join(tmpdir(), "ocg-home-"))
   dirs.push(home)
@@ -55,7 +61,7 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
   const registration = (list: unknown[], item: unknown) => { list.push(item); return { dispose: async () => { const i = list.indexOf(item); if (i >= 0) list.splice(i, 1) } } }
   const rebuild = () => { tools.clear(); for (const transform of transforms) transform({ add: (tool: Tool) => tools.set(tool.name, tool) }) }
   const ctx = {
-    options: { dataDirectory: dir, endpoints: { [github.host]: { web: github.web, api: github.api } }, ...options },
+    options: { dataDirectory: dir, toolsDirectory: TOOLS_DIR, endpoints: { [github.host]: { web: github.web, api: github.api } }, ...options },
     session: { get: async ({ sessionID }: { sessionID: string }) => ({ parentID: sessionID === "child" ? "root" : undefined, location: { directory: workspace } }), hook: async () => ({ dispose: async () => {} }) },
     permission: {
       hook: async (_: string, callback: any) => registration(hooks.evaluate, callback),
@@ -90,22 +96,27 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
     if (event.status === "error") throw event.error
     return JSON.parse(event.result.content)
   }
-  /** The native shell tool path: execute.before, shell.create.before, a real sh, execute.after. */
-  const shell = async (command: string, workdir?: string, agent = "build") => {
+  /**
+   * The native shell tool path: execute.before, shell.create.before, a real sh, execute.after. Like OpenCode, the hook
+   * gets the shell's whole environment (`path` replaces the server's PATH); `changed` lists what the plugin set.
+   */
+  const shell = async (command: string, workdir?: string, agent = "build", path = process.env.PATH ?? "") => {
     const c = context(agent, "child")
     const input = { command, description: "t", ...(workdir && { workdir }) }
     for (const hook of hooks.before) await hook({ tool: "shell", ...c, input })
-    const create = { command, cwd: workdir ?? workspace, timeout: 60_000, shell: "/bin/sh", env: {} as Record<string, string | undefined> }
+    const base = { ...process.env, PATH: path } as Record<string, string | undefined>
+    const create = { command, cwd: workdir ?? workspace, timeout: 60_000, shell: "/bin/sh", env: { ...base } }
     for (const hook of hooks.shell) await hook(create)
+    const changed = Object.fromEntries(Object.entries(create.env).filter(([key, value]) => base[key] !== value)) as Record<string, string | undefined>
     const { exit, output } = await new Promise<{ exit: number; output: string }>((resolve, reject) => {
-      const child = spawn("/bin/sh", ["-c", command], { cwd: create.cwd, env: { ...process.env, ...create.env } as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] })
+      const child = spawn("/bin/sh", ["-c", command], { cwd: create.cwd, env: create.env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] })
       let output = ""
       child.stdout.on("data", chunk => { output += chunk }); child.stderr.on("data", chunk => { output += chunk })
       child.on("error", reject); child.on("close", code => resolve({ exit: code ?? -1, output }))
     })
     const event = { tool: "shell", id: c.id, input, status: "completed", result: { output: { exitCode: exit, output, wallTimeSeconds: 0 }, metadata: { status: "completed", truncated: false, exit }, content: [{ type: "text", text: output }] } as any }
     for (const hook of hooks.after) await hook(event)
-    return { exit, text: event.result.content[0].text as string, env: create.env }
+    return { exit, text: event.result.content[0].text as string, env: changed }
   }
   /** A work account signed in through the device flow. */
   const signedIn = async (id = "work", extra: Record<string, unknown> = {}) => {
@@ -250,6 +261,53 @@ test("git and gh nested in $(…), functions, loops and bash -c get the account'
   const mixed = await h.shell(`OCG_ACCOUNT=work git ls-remote ${url} >/dev/null && echo "$(OCG_ACCOUNT=other git ls-remote ${url})"`)
   assert.match(mixed.text, /This command uses several accounts \(work, other\)/)
   assert.equal(mixed.env.GH_TOKEN, "", "no login supplied")
+})
+
+test("commands it handles run the plugin's own git, gh and git-lfs; other commands keep their PATH", async () => {
+  const h = await host()
+  await h.signedIn()
+  const shims = join(await new ToolEnv({ plugin: "oc-github", manifestDir: MANIFEST, dir: TOOLS_DIR }).root(), "shims")
+  // A shell whose PATH has no developer tools at all: only the OS folders.
+  const bare = "/usr/bin:/bin"
+  const own = await h.shell(`git clone -q ${remote("acme", "app")} app && command -v git gh git-lfs && git --version && gh --version | head -1 && git lfs version`, undefined, "build", bare)
+  assert.equal(own.exit, 0, own.text)
+  assert.deepEqual(own.text.split("\n").slice(0, 3), ["git", "gh", "git-lfs"].map(name => join(shims, name)))
+  assert.match(own.text, /^git version 2\.\d+\.\d+$/m, "conda-forge's git, not Apple's")
+  assert.match(own.text, /^gh version 2\./m)
+  assert.match(own.text, /^git-lfs\/3\./m)
+  assert.equal(own.env.PATH, `${shims}:${bare}`)
+  // git-lfs filters come from the plugin's own git-lfs; git's ssh is the plugin's ssh.
+  const config = await h.shell("git config --get filter.lfs.process; git ls-remote origin >/dev/null && echo $GIT_SSH_COMMAND | cut -d' ' -f1", join(h.workspace, "app"), "build", bare)
+  assert.match(config.text, new RegExp(`'${join(await new ToolEnv({ plugin: "oc-github", manifestDir: MANIFEST, dir: TOOLS_DIR }).root(), ".pixi", "envs", "default", "bin", "git-lfs").replace(/[.]/g, "\\.")}' filter-process`))
+  // Commands the plugin does not handle are plain OpenCode: their PATH is not touched.
+  const other = await h.shell(`echo "$PATH"; ls -d app`, undefined, "build", bare)
+  assert.deepEqual(other.env, {})
+  assert.match(other.text, new RegExp(`^${bare}$`, "m"))
+})
+
+test("an owner the shell fills in ($OWNER) is unknown: the one usable account, checked on all its rows, or ask", async () => {
+  const h = await host()
+  await h.signedIn()
+  const url = `${github.web}/$OWNER/app.git`
+  // One account on that host: it is used, and the shell fills in the owner.
+  const cloned = await h.shell(`OWNER=acme; git clone -q "${url}" app && echo cloned`)
+  assert.equal(cloned.exit, 0, cloned.text)
+  assert.match(cloned.text, /^cloned$/m)
+  const api = await h.shell(`gh api --hostname ${github.host} "repos/$OWNER/app" >/dev/null 2>&1; true`)
+  assert.equal(api.env.GH_ENTERPRISE_TOKEN, TOKEN)
+  // An org's denial still applies: the owner might be that org.
+  await (await h.policy()).setCells([{ entity: "work@acme", row: { agent: "*" }, capability: "read", effect: "deny" }])
+  const denied = await h.shell(`gh api --hostname ${github.host} "repos/$OWNER/app" >/dev/null 2>&1; true`)
+  assert.match(denied.text, /read on work@acme: denied by the GitHub permissions table/)
+  assert.equal(denied.env.GH_ENTERPRISE_TOKEN, "")
+  await (await h.policy()).setCells([{ entity: "work@acme", row: { agent: "*" }, capability: "read", effect: null }])
+  // Two accounts on that host: nothing is supplied, and the agent is told to decide or ask.
+  await h.call("github_account_upsert", { id: "other", host: github.host, auth: "token" })
+  await (await h.vault()).set("other", "token", TOKEN)
+  const unclear = await h.shell(`git ls-remote "${url}" >/dev/null 2>&1; true`)
+  assert.match(unclear.text, /does not say which account \((work, other|other, work)\)/)
+  const chosen = await h.shell(`OCG_ACCOUNT=other git ls-remote "${github.web}/acme/app.git" >/dev/null && echo ok`)
+  assert.match(chosen.text, /^ok$/m, chosen.text)
 })
 
 test("ssh accounts: generated key uploaded through the API, git over ssh with the plugin's own key", async () => {
