@@ -11,7 +11,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { startFakeGitHub } from "../plugin/testgithub.ts"
 
-const OPENCODE_VERSION = "2.4.2"
+const OPENCODE_VERSION = "2.4.3"
 const TOKEN = "gho_smokeTokenValue_0123456789abcdef"
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const cliPackage = `@opencode/cli-${process.platform}-${process.arch}`

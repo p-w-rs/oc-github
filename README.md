@@ -4,14 +4,14 @@ GitHub accounts for OpenCode agents. Any number of accounts, each with its own
 login and (optionally) SSH key held by the plugin; the agent uses normal `git`
 and `gh` commands in its own shell and the right account's credentials are
 supplied to that one command after a permission check. macOS and Linux;
-the current OpenCode (2.4.2) and Pixi.
+the current OpenCode (2.4.3) and Pixi.
 
 **Status:** accounts, browser sign-in (device flow), tokens,
 org/SSO discovery, generated SSH keys, per-command credentials, command
 classification, permissions, the GUI (Review pane via `/github` or the + menu,
 and Settings → GitHub) and encrypted export/import work. Tested against real
 github.com with an SSO organization (sign-in, API, HTTPS git) and against real
-OpenCode 2.4.2 with a fake GitHub: CLI smoke from checkout and snapshot on
+OpenCode 2.4.3 with a fake GitHub: CLI smoke from checkout and snapshot on
 macOS, with the plugin's own git, gh and git-lfs (also with no developer tools on
 the PATH). Ubuntu 24.04 arm64 and the Desktop GUI on macOS were tested with an
 earlier OpenCode release.
@@ -88,7 +88,7 @@ api-other and remove, which ask. All of it is editable (GUI next milestone);
 
 ## Install
 
-Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
+Requires the current [OpenCode](https://opencode.ai) (2.4.3; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
 pixi exec git clone https://github.com/p-w-rs/oc-github.git && cd oc-github   # git from conda-forge
