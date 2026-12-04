@@ -1,6 +1,6 @@
 {
   "name": "oc-github",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -15,7 +15,8 @@
   },
   "exports": {
     ".": "./plugin/index.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./tui": "./plugin/tui.tsx"
   },
   "files": [
     "plugin/*.ts",
