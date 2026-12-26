@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin-gui/gui-experimental/plugin.schema.json
 id = "oc-github"
 name = "GitHub"
-version = "1.2.0"
+version = "1.2.1"
 contract = "1.22"
 entry = "init.ts"
 description = "The GitHub tab of Settings › Accounts: accounts, orgs, sign-in and what agents may do"
