@@ -12,5 +12,5 @@
     "jsx": "preserve",
     "jsxImportSource": "solid-js"
   },
-  "include": ["plugin/**/*.ts", "plugin/**/*.tsx", "vite.config.ts"]
+  "include": ["plugin/**/*.ts", "plugin/**/*.tsx"]
 }

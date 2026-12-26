@@ -8,26 +8,26 @@ the current OpenCode (2.5.1) and Pixi.
 
 **Status:** accounts, browser sign-in (device flow), tokens,
 org/SSO discovery, generated SSH keys, per-command credentials, command
-classification, permissions, the GUI (Review pane via `/github` or the + menu,
-and Settings → GitHub) and encrypted export/import work. Tested against real
+classification, permissions, the Desktop GUI (the GitHub tab of
+Settings › Accounts) and encrypted export/import work. Tested against real
 github.com with an SSO organization (sign-in, API, HTTPS git) and against real
 OpenCode 2.5.1 with a fake GitHub: CLI smoke from checkout and snapshot on
 macOS, with the plugin's own git, gh and git-lfs (also with no developer tools on
 the PATH). Ubuntu 24.04 arm64 and the Desktop GUI on macOS were tested with an
 earlier OpenCode release.
 
-## The GitHub view (you)
+## The GitHub tab in Settings › Accounts (you)
 
 - **Add account** (name, host, git transport, login type) and **Sign in**:
   shows the code with **Copy and open GitHub**; it completes on its own.
 - Per account: who it is signed in as, **Refresh orgs**, **Sign out**,
   **Enter token** (token accounts), remove; its orgs with role and SSO status
   (**Authorize** opens GitHub's SSO page when needed).
-- **Permissions for** the whole account or one org/owner, grouped (Git, Pull
-  requests, Issues & releases, Repo admin, Org & account); rows Any agent,
-  agents with their own settings (or all), This session.
-- **Pick account from repo** on/off; **Export/Import** (accounts, permissions,
-  logins and SSH keys in a passphrase-encrypted file; orgs are re-discovered).
+- **Who may do what** (folded until you open it): the whole account or one org/owner,
+  grouped (Git, Pull requests, Issues & releases, Repo admin, Org & account); columns
+  Any agent and agents with their own settings (or all).
+- **Pick account from repo** on/off; **Export/Import** (accounts, permissions, logins and
+  SSH keys in a passphrase-encrypted file saved in Downloads; orgs are re-discovered).
 
 ## Accounts vs orgs
 
@@ -90,7 +90,7 @@ api-other and remove, which ask. All of it is editable (GUI next milestone);
 
 The OpenCode TUI has the same view: type `/github` (or pick it in the command palette,
 Ctrl-P). It shows your accounts, browser sign-in (a code to type on github.com) or a token, organization single sign-on, permissions, picking the account from the repository, what agents are waiting for, and export and import. Secrets are typed into a masked field and go straight to the plugin,
-as in the desktop app; the agent only learns that they are set. The desktop app is unchanged.
+as in the desktop app; the agent only learns that they are set.
 
 ## Install
 
@@ -101,7 +101,9 @@ pixi exec git clone https://github.com/p-w-rs/oc-github.git && cd oc-github   # 
 pixi run --locked install          # runs the tests, sets up its own tools, then installs a verified snapshot
 ```
 
-OpenCode picks up the change by itself (or use `/reload`). Then open **Settings → GitHub** (or `/github` in a session) and add an account, or from a terminal: `pixi run signin work`.
+OpenCode picks up the change by itself (or use `/reload`).
+Then open **Settings › Accounts › GitHub** and add an
+account, or from a terminal: `pixi run signin work`.
 Agents can also set things up for you when you ask.
 
 ```sh

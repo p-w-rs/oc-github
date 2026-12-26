@@ -2,6 +2,8 @@ import type { Rpc } from "@opencode/plugin/rpc"
 
 // Shared by the server plugin and the GUI. Plain data (type-only import), so the server needs no OpenCode packages.
 const output = {} as const
+/** A handler that throws answers with its message (shown to the user), not the server's generic "RPC call failed". */
+const errors = { failed: { type: "object" } } as const
 const object = (properties: Record<string, unknown>, required: string[] = []) =>
   ({ type: "object", properties, required, additionalProperties: false }) as const
 const sessionID = { type: "string", minLength: 1, maxLength: 200 }
@@ -10,7 +12,7 @@ const id = { type: "string", minLength: 1, maxLength: 64 }
 export const GitHubRpc = {
   id: "oc-github.admin",
   methods: {
-    state: { input: object({ sessionID }), output },
+    state: { input: object({ sessionID }), output, errors },
     setCells: {
       input: object({
         expectedRevision: { type: "integer", minimum: 0 }, sessionID,
@@ -19,20 +21,20 @@ export const GitHubRpc = {
           items: object({ entity: { type: "string" }, capability: { type: "string" }, effect: { enum: ["allow", "ask", "deny", null] }, agent: { type: "string" }, session: { type: "boolean" } }, ["entity", "capability", "effect"]),
         },
       }, ["changes"]),
-      output,
+      output, errors,
     },
-    createAccount: { input: object({ id, transport: { enum: ["https", "ssh", "none"] }, auth: { enum: ["browser", "token", "none"] }, host: { type: "string" } }, ["id"]), output },
-    removeAccount: { input: object({ id }, ["id"]), output },
-    signIn: { input: object({ id }, ["id"]), output },
-    cancelSignIn: { input: object({ id }, ["id"]), output },
-    refresh: { input: object({ id }, ["id"]), output },
-    setToken: { input: object({ id, token: { type: "string", minLength: 1, maxLength: 65536 } }, ["id", "token"]), output },
-    signOut: { input: object({ id }, ["id"]), output },
-    dismissRequest: { input: object({ id: { type: "string" } }, ["id"]), output },
-    setAutoPick: { input: object({ autoPick: { type: "boolean" } }, ["autoPick"]), output },
-    exportBundle: { input: object({ passphrase: { type: "string" } }, ["passphrase"]), output },
-    previewImport: { input: object({ content: { type: "string", maxLength: 67108864 }, passphrase: { type: "string" } }, ["content", "passphrase"]), output },
-    applyImport: { input: object({ content: { type: "string", maxLength: 67108864 }, passphrase: { type: "string" }, mode: { enum: ["merge", "replace"] } }, ["content", "passphrase", "mode"]), output },
+    createAccount: { input: object({ id, transport: { enum: ["https", "ssh", "none"] }, auth: { enum: ["browser", "token", "none"] }, host: { type: "string" } }, ["id"]), output, errors },
+    removeAccount: { input: object({ id }, ["id"]), output, errors },
+    signIn: { input: object({ id }, ["id"]), output, errors },
+    cancelSignIn: { input: object({ id }, ["id"]), output, errors },
+    refresh: { input: object({ id }, ["id"]), output, errors },
+    setToken: { input: object({ id, token: { type: "string", minLength: 1, maxLength: 65536 } }, ["id", "token"]), output, errors },
+    signOut: { input: object({ id }, ["id"]), output, errors },
+    dismissRequest: { input: object({ id: { type: "string" } }, ["id"]), output, errors },
+    setAutoPick: { input: object({ autoPick: { type: "boolean" } }, ["autoPick"]), output, errors },
+    exportBundle: { input: object({ passphrase: { type: "string" }, save: { type: "boolean" } }, ["passphrase"]), output, errors },
+    previewImport: { input: object({ content: { type: "string", maxLength: 67108864 }, path: { type: "string", minLength: 1, maxLength: 4000 }, passphrase: { type: "string" } }, ["passphrase"]), output, errors },
+    applyImport: { input: object({ content: { type: "string", maxLength: 67108864 }, path: { type: "string", minLength: 1, maxLength: 4000 }, passphrase: { type: "string" }, mode: { enum: ["merge", "replace"] } }, ["passphrase", "mode"]), output, errors },
   },
   events: {},
 } as const satisfies Rpc.PortableDefinition

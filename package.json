@@ -1,6 +1,6 @@
 {
   "name": "oc-github",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -15,7 +15,7 @@
   },
   "exports": {
     ".": "./plugin/index.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./tui": "./plugin/tui.tsx"
   },
   "files": [
@@ -23,7 +23,7 @@
     "plugin/*.tsx",
     "!plugin/*.test.ts",
     "!plugin/test*.ts",
-    "dist/gui-experimental.cjs",
+    "gui",
     "vendor",
     "scripts/*.mjs",
     "docs",
@@ -32,7 +32,6 @@
     "pixi.lock",
     "npm-shrinkwrap.json",
     "tsconfig.json",
-    "vite.config.ts",
     "tools/pixi.toml",
     "tools/pixi.lock",
     "tools/commands.json"
@@ -47,7 +46,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --import tsx --test plugin/*.test.ts scripts/*.test.ts",
-    "build": "vite build"
+    "build": "tsc -p gui/tsconfig.json"
   },
   "dependencies": {
     "jsonc-parser": "3.3.1",
@@ -55,11 +54,10 @@
   },
   "devDependencies": {
     "@opencode/plugin": "2.5.1",
+    "@opencode/plugin-gui": "npm:@opencode/plugin@2.6.7",
     "@types/node": "24.10.0",
     "solid-js": "1.9.18",
     "tsx": "4.20.6",
-    "typescript": "5.9.3",
-    "vite": "8.3.6",
-    "vite-plugin-solid": "2.11.15"
+    "typescript": "5.9.3"
   }
 }

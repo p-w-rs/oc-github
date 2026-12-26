@@ -22,7 +22,7 @@ await check("vendored secure-kit checksum", async () => {
   if (actual !== expected) throw new Error(`${name} does not match SHA256SUMS`)
   return name
 })
-await check("GUI bundle built", async () => { await access(join(root, "dist", "gui-experimental.cjs")); return "dist/gui-experimental.cjs" })
+await check("Desktop part", async () => { await access(join(root, "gui", "plugin.toml")); return "gui/plugin.toml" })
 for (const tool of ["git", "ssh", "ssh-keygen"]) {
   await check(`${tool} available`, async () => {
     const result = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" })

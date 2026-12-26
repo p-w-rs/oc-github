@@ -44,7 +44,7 @@ export async function verifyRelease(target) {
   let manifest
   try { manifest = JSON.parse(await readFile(join(target, MANIFEST), "utf8")) }
   catch (error) { throw new Error(`${target} is not a complete ${NAME} snapshot (${error.code ?? error.message})`) }
-  if (manifest.name !== NAME || !manifest.files || !manifest.files["plugin/index.ts"] || !manifest.files["dist/gui-experimental.cjs"]) {
+  if (manifest.name !== NAME || !manifest.files || !manifest.files["plugin/index.ts"] || !manifest.files["gui/plugin.toml"]) {
     throw new Error(`${target}: snapshot manifest is incomplete`)
   }
   const actual = await walk(target)
@@ -61,8 +61,8 @@ export async function verifyRelease(target) {
 
 /** Packs this checkout, installs its locked runtime dependencies, checks they load, and records every file's hash. */
 export async function deploy() {
-  try { await stat(join(root, "dist", "gui-experimental.cjs")) }
-  catch { throw new Error("The GUI bundle is not built (dist/gui-experimental.cjs). Run: pixi run --locked build") }
+  try { await stat(join(root, "gui", "plugin.toml")) }
+  catch { throw new Error("The Desktop part is missing (gui/plugin.toml)") }
   // The files npm would publish (package.json `files`), copied as they are: no archive, so no system tar is needed.
   const [info] = JSON.parse(run("npm", ["pack", "--dry-run", "--json", "--cache", join(root, ".local", "npm-cache")], root))
   const packed = info.files.map(file => file.path).sort()

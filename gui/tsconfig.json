@@ -1,0 +1,11 @@
+{
+  "extends": "../node_modules/@opencode/plugin-gui/gui-experimental/tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@opencode/plugin": ["../node_modules/@opencode/plugin-gui/gui-experimental/types/plugin.d.ts"],
+      "@opencode/ui": ["../node_modules/@opencode/plugin-gui/gui-experimental/types/ui.d.ts"]
+    }
+  },
+  "files": ["../node_modules/@opencode/plugin-gui/gui-experimental/opencode.d.ts"],
+  "include": ["./*.ts"]
+}

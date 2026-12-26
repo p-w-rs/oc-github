@@ -85,7 +85,13 @@ export function createPlugin(): Plugin.Plugin {
           service, root,
           agents: async () => ((await ctx.agent.list()).data ?? []).filter(agent => !agent.hidden).map(agent => ({ id: agent.id as string, name: agent.name, mode: agent.mode })),
         })
-        const handlers = Object.fromEntries(Object.keys(GitHubRpc.methods).map(name => [name, async (input: unknown) => (admin as Record<string, (input: never) => Promise<unknown>>)[name]!(input as never)]))
+        const handlers = Object.fromEntries(Object.keys(GitHubRpc.methods).map(name => [name, async (input: unknown, context?: { error: (type: "failed", message: string, data?: unknown) => unknown }) => {
+          try { return await (admin as Record<string, (input: never) => Promise<unknown>>)[name]!(input as never) }
+          catch (error) {
+            if (!context?.error) throw error
+            const message = error instanceof Error ? error.message : String(error)
+            return context.error("failed", message, { message }) }
+        }]))
         registrations.push(await ctx.rpc.register(GitHubRpc, handlers as never))
 
         // Credentials for git/gh commands matched to an account. Every other command is untouched.

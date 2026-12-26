@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PermissionBridge, StaleRevisionError } from "oc-secure-kit"
@@ -102,6 +102,7 @@ test("export on one install, preview and import on another", async () => {
   ])
   const exported = await a.admin.exportBundle({ passphrase: PASS })
   assert.deepEqual(exported.counts, { accounts: 1, secrets: 2 })
+  assert.ok(exported.content)
   assert.doesNotMatch(exported.content, new RegExp(TOKEN))
 
   const b = await setup()
@@ -118,5 +119,23 @@ test("export on one install, preview and import on another", async () => {
   assert.deepEqual(state.session?.cells, {}, "session overrides do not")
   assert.equal(await b.service.vault.get("work", "token"), TOKEN)
   await b.admin.applyImport({ content: exported.content, passphrase: PASS, mode: "replace" })
+  assert.deepEqual((await b.admin.state({})).accounts.map(account => account.id), ["work"])
+})
+
+test("import reads a bundle file the Desktop app picked, by path", async () => {
+  const a = await setup()
+  await a.admin.createAccount({ id: "work", host: github.host, auth: "token" })
+  const exported = await a.admin.exportBundle({ passphrase: PASS })
+  const dir = await mkdtemp(join(tmpdir(), "ocg-bundle-"))
+  dirs.push(dir)
+  const path = join(dir, "accounts.ocbundle")
+  await writeFile(path, exported.content!)
+  const b = await setup()
+  await assert.rejects(b.admin.previewImport({ path: "relative.ocbundle", passphrase: PASS }), /full path/)
+  await assert.rejects(b.admin.previewImport({ path: join(dir, "missing.ocbundle"), passphrase: PASS }), /No file/)
+  await assert.rejects(b.admin.previewImport({ path: dir, passphrase: PASS }), /not a file/)
+  const preview = await b.admin.previewImport({ path, passphrase: PASS })
+  assert.deepEqual(preview.accounts, [{ id: "work", status: "added" }])
+  await b.admin.applyImport({ path, passphrase: PASS, mode: "merge" })
   assert.deepEqual((await b.admin.state({})).accounts.map(account => account.id), ["work"])
 })
